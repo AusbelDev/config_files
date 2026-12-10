@@ -8,6 +8,7 @@ BAT_VERSION="${BAT_VERSION:-0.24.0}"
 LSD_VERSION="${LSD_VERSION:-1.1.2}"
 DELTA_VERSION="${DELTA_VERSION:-0.22.0}"
 NVM_VERSION="${NVM_VERSION:-0.40.1}"
+RUFF_VERSION="${RUFF_VERSION:-0.17.6}"
 JIRA_HOST="${JIRA_HOST:-jira.jeppesensystems.com}"
 
 # Colors
@@ -34,10 +35,11 @@ usage() {
 Usage: $(basename "$0") [OPTIONS]
 
 Options:
-  --no-nvim    Skip Neovim installation and configuration
-  --no-node    Skip NVM and Node.js installation
-  --no-ai      Skip Claude Code, Codex CLI, and Atlassian Jira MCP installation
-  -h, --help   Show this help message
+  --no-nvim        Skip Neovim installation and configuration
+  --no-node        Skip NVM and Node.js installation
+  --no-ai          Skip Claude Code, Codex CLI, and Atlassian Jira MCP installation
+  --no-pre-commit  Skip Ruff installation and global Git PEP 8 pre-commit hook setup
+  -h, --help       Show this help message
 
 Environment variables:
   NVIM_VERSION  (default: ${NVIM_VERSION})
@@ -45,6 +47,7 @@ Environment variables:
   LSD_VERSION   (default: ${LSD_VERSION})
   DELTA_VERSION (default: ${DELTA_VERSION})
   NVM_VERSION   (default: ${NVM_VERSION})
+  RUFF_VERSION  (default: ${RUFF_VERSION})
   JIRA_HOST     (default: ${JIRA_HOST})
   JIRA_TOKEN    (optional; required to configure Atlassian Jira MCP)
 EOF
@@ -54,6 +57,7 @@ EOF
 INSTALL_NVIM=true
 INSTALL_NODE=true
 INSTALL_AI=true
+INSTALL_PRE_COMMIT=true
 for arg in "$@"; do
     case "$arg" in
         --no-nvim)
@@ -64,6 +68,9 @@ for arg in "$@"; do
             ;;
         --no-ai)
             INSTALL_AI=false
+            ;;
+        --no-pre-commit)
+            INSTALL_PRE_COMMIT=false
             ;;
         -h|--help)
             usage
@@ -291,6 +298,25 @@ else
     log "Zellij already installed."
 fi
 
+# --- Ruff (Standalone Rust Python PEP 8 Linter — no Python runtime required) ---
+if [ "$INSTALL_PRE_COMMIT" = true ]; then
+    if ! command -v ruff &>/dev/null; then
+        log "Installing Ruff ${RUFF_VERSION} (${MUSL_ARCH})..."
+        RUFF_DIR="ruff-${MUSL_ARCH}-unknown-linux-musl"
+        RUFF_TAR="${RUFF_DIR}.tar.gz"
+        RUFF_URL="https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/${RUFF_TAR}"
+
+        curl -fsSL -o "$TMP_DIR/$RUFF_TAR" "$RUFF_URL"
+        tar xzf "$TMP_DIR/$RUFF_TAR" -C "$TMP_DIR"
+        chmod +x "$TMP_DIR/${RUFF_DIR}/ruff"
+        mv "$TMP_DIR/${RUFF_DIR}/ruff" "$BIN_DIR/"
+    else
+        log "Ruff already installed."
+    fi
+else
+    info "Skipping Ruff installation (--no-pre-commit)."
+fi
+
 # --- NVM (Node Version Manager) & Node.js ---
 export NVM_DIR="$HOME/.nvm"
 if [ "$INSTALL_NODE" = true ]; then
@@ -475,6 +501,160 @@ if command -v bat &>/dev/null && [ -d "$DOTFILES_DIR/bat" ]; then
 fi
 
 link_config "$DOTFILES_DIR/git" "$HOME/.config/git"
+
+# Global Git pre-commit hook (PEP 8 check on staged Python files via Ruff)
+if [ "$INSTALL_PRE_COMMIT" = true ]; then
+    GIT_HOOKS_DIR="$HOME/.local/share/git-hooks"
+    mkdir -p "$GIT_HOOKS_DIR"
+
+    cat > "$GIT_HOOKS_DIR/pre-commit" <<'HOOK_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ensure user-local binaries (e.g. ruff) are on PATH even in non-login shells
+export PATH="$HOME/.local/bin:$PATH"
+
+# 1. Chain any repo-local pre-commit hook so global core.hooksPath never shadows it
+GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_COMMON_DIR" ]; then
+    LOCAL_HOOK="$GIT_COMMON_DIR/hooks/pre-commit"
+    SELF_REAL="$(realpath "$0" 2>/dev/null || readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+    LOCAL_REAL="$(realpath "$LOCAL_HOOK" 2>/dev/null || readlink -f "$LOCAL_HOOK" 2>/dev/null || printf '%s' "$LOCAL_HOOK")"
+    if [ -x "$LOCAL_HOOK" ] && [ "$LOCAL_REAL" != "$SELF_REAL" ]; then
+        "$LOCAL_HOOK" "$@" || exit $?
+    fi
+fi
+
+# 2. Allow opting out per-repo (git config hooks.pep8.enabled false) or per-commit (SKIP_PEP8_HOOK=1)
+ENABLED="$(git config --bool --get hooks.pep8.enabled 2>/dev/null || echo "true")"
+if [ "$ENABLED" = "false" ] || [ "${SKIP_PEP8_HOOK:-0}" = "1" ]; then
+    exit 0
+fi
+
+# 3. Collect staged Python files (Added, Copied, Modified, Renamed)
+PY_FILES=()
+while IFS= read -r -d '' file; do
+    case "$file" in
+        *.py)
+            # Skip symlinks (mode 120000) staged in the index
+            mode="$(git ls-files -s -- "$file" | awk 'NR==1 {print $1}')"
+            if [ "$mode" != "120000" ]; then
+                PY_FILES+=("$file")
+            fi
+            ;;
+    esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if [ "${#PY_FILES[@]}" -eq 0 ]; then
+    exit 0
+fi
+
+if ! command -v ruff >/dev/null 2>&1; then
+    echo "[pre-commit] Warning: 'ruff' not found in PATH; skipping PEP 8 check." >&2
+    exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+# Detect max-line-length from repo linter configs if present
+detect_line_length() {
+    local cfg val
+    for cfg in "$REPO_ROOT/.flake8" "$REPO_ROOT/setup.cfg" "$REPO_ROOT/tox.ini"; do
+        if [ -f "$cfg" ]; then
+            val="$(awk -F'=' '
+                /^[[:space:]]*(max-line-length|max_line_length)[[:space:]]*=/ {
+                    gsub(/[^0-9]/, "", $2)
+                    if ($2 != "") { print $2; exit }
+                }
+            ' "$cfg")"
+            if [ -n "$val" ]; then
+                printf '%s' "$val"
+                return 0
+            fi
+        fi
+    done
+    if [ -f "$REPO_ROOT/pyproject.toml" ]; then
+        val="$(awk -F'=' '
+            /^[[:space:]]*(line-length|max-line-length)[[:space:]]*=/ {
+                gsub(/[^0-9]/, "", $2)
+                if ($2 != "") { print $2; exit }
+            }
+        ' "$REPO_ROOT/pyproject.toml")"
+        if [ -n "$val" ]; then
+            printf '%s' "$val"
+            return 0
+        fi
+    fi
+    printf '79'
+}
+
+TARGET_VERSION="${PEP8_TARGET_VERSION:-$(git config --get hooks.pep8.targetVersion 2>/dev/null || echo "py38")}"
+SELECT="${PEP8_SELECT:-$(git config --get hooks.pep8.select 2>/dev/null || echo "E,W,F")}"
+IGNORE="${PEP8_IGNORE:-$(git config --get hooks.pep8.ignore 2>/dev/null || true)}"
+LINE_LENGTH="${PEP8_LINE_LENGTH:-$(git config --get hooks.pep8.lineLength 2>/dev/null || detect_line_length)}"
+
+HAS_REPO_RUFF_CONFIG=false
+if [ -f "$REPO_ROOT/ruff.toml" ] || [ -f "$REPO_ROOT/.ruff.toml" ] \
+    || ([ -f "$REPO_ROOT/pyproject.toml" ] && grep -qE '^[[:space:]]*\[tool\.ruff(\.|\])' "$REPO_ROOT/pyproject.toml"); then
+    HAS_REPO_RUFF_CONFIG=true
+fi
+
+RUFF_ARGS=(check --quiet --no-cache --output-format concise)
+if [ "$HAS_REPO_RUFF_CONFIG" = false ]; then
+    RUFF_ARGS+=(
+        --isolated
+        --preview
+        --select "$SELECT"
+        --target-version "$TARGET_VERSION"
+        --line-length "$LINE_LENGTH"
+    )
+    if [ -n "$IGNORE" ]; then
+        RUFF_ARGS+=(--ignore "$IGNORE")
+    fi
+fi
+
+# 4. Check the exact staged contents of each Python file (without touching the working tree)
+FAILED=0
+FAILED_FILES=()
+for file in "${PY_FILES[@]}"; do
+    if ! git show ":$file" | ruff "${RUFF_ARGS[@]}" --stdin-filename "$file" -; then
+        FAILED=1
+        FAILED_FILES+=("$file")
+    fi
+done
+
+if [ "$FAILED" -ne 0 ]; then
+    echo "" >&2
+    echo "[pre-commit] PEP 8 check failed for ${#FAILED_FILES[@]} staged Python file(s)." >&2
+    if [ "$HAS_REPO_RUFF_CONFIG" = false ]; then
+        FIX_CMD="ruff check --isolated --preview --select ${SELECT} --target-version ${TARGET_VERSION} --line-length ${LINE_LENGTH}"
+        if [ -n "$IGNORE" ]; then
+            FIX_CMD+=" --ignore ${IGNORE}"
+        fi
+        FIX_CMD+=" --fix"
+    else
+        FIX_CMD="ruff check --fix"
+    fi
+    printf '[pre-commit] Auto-fix: %s' "$FIX_CMD" >&2
+    printf ' %q' "${FAILED_FILES[@]}" >&2
+    echo "" >&2
+    echo "[pre-commit] Bypass once: git commit --no-verify" >&2
+    echo "[pre-commit] Per-repo config: git config hooks.pep8.lineLength <N> | hooks.pep8.ignore <CODES> | hooks.pep8.enabled false" >&2
+    exit 1
+fi
+HOOK_EOF
+
+    chmod +x "$GIT_HOOKS_DIR/pre-commit"
+    # Write directly to ~/.gitconfig so we do not dirty the symlinked $DOTFILES_DIR/git/config
+    EXISTING_HOOKS_PATH="$(git config --file "$HOME/.gitconfig" --get core.hooksPath 2>/dev/null || true)"
+    if [ -n "$EXISTING_HOOKS_PATH" ] && [ "$EXISTING_HOOKS_PATH" != "$GIT_HOOKS_DIR" ]; then
+        info "Updating global core.hooksPath in ~/.gitconfig ($EXISTING_HOOKS_PATH -> $GIT_HOOKS_DIR)."
+    fi
+    git config --file "$HOME/.gitconfig" core.hooksPath "$GIT_HOOKS_DIR"
+    log "Configured global Git PEP 8 pre-commit hook at $GIT_HOOKS_DIR/pre-commit."
+else
+    info "Skipping global Git PEP 8 pre-commit hook setup (--no-pre-commit)."
+fi
 
 if command -v zellij &>/dev/null; then
     link_config "$DOTFILES_DIR/zellij" "$HOME/.config/zellij"
