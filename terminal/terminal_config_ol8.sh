@@ -4,6 +4,7 @@ set -euo pipefail
 
 # Pinned tool versions (overridable via environment variables)
 NVIM_VERSION="${NVIM_VERSION:-stable}"
+TREE_SITTER_VERSION="${TREE_SITTER_VERSION:-0.27.3}"
 BAT_VERSION="${BAT_VERSION:-0.24.0}"
 LSD_VERSION="${LSD_VERSION:-1.1.2}"
 DELTA_VERSION="${DELTA_VERSION:-0.22.0}"
@@ -42,14 +43,15 @@ Options:
   -h, --help       Show this help message
 
 Environment variables:
-  NVIM_VERSION  (default: ${NVIM_VERSION})
-  BAT_VERSION   (default: ${BAT_VERSION})
-  LSD_VERSION   (default: ${LSD_VERSION})
-  DELTA_VERSION (default: ${DELTA_VERSION})
-  NVM_VERSION   (default: ${NVM_VERSION})
-  RUFF_VERSION  (default: ${RUFF_VERSION})
-  JIRA_HOST     (default: ${JIRA_HOST})
-  JIRA_TOKEN    (optional; required to configure Atlassian Jira MCP)
+  NVIM_VERSION         (default: ${NVIM_VERSION})
+  TREE_SITTER_VERSION  (default: ${TREE_SITTER_VERSION})
+  BAT_VERSION          (default: ${BAT_VERSION})
+  LSD_VERSION          (default: ${LSD_VERSION})
+  DELTA_VERSION        (default: ${DELTA_VERSION})
+  NVM_VERSION          (default: ${NVM_VERSION})
+  RUFF_VERSION         (default: ${RUFF_VERSION})
+  JIRA_HOST            (default: ${JIRA_HOST})
+  JIRA_TOKEN           (optional; required to configure Atlassian Jira MCP)
 EOF
 }
 
@@ -102,11 +104,13 @@ case "$ARCH" in
     x86_64)
         MUSL_ARCH="x86_64"
         NVIM_ARCH="x86_64"
+        TS_ARCH="x64"
         DELTA_TARGET="x86_64-unknown-linux-musl"
         ;;
     aarch64|arm64)
         MUSL_ARCH="aarch64"
         NVIM_ARCH="arm64"
+        TS_ARCH="arm64"
         DELTA_TARGET="aarch64-unknown-linux-gnu"
         ;;
     *)
@@ -208,11 +212,49 @@ install_neovim() {
     )
 }
 
+install_tree_sitter_cli() {
+    local ts_zip="tree-sitter-cli-linux-${TS_ARCH}.zip"
+    local ts_url="https://github.com/tree-sitter/tree-sitter/releases/download/v${TREE_SITTER_VERSION}/${ts_zip}"
+    local prebuilt_dir="$TMP_DIR/tree-sitter-prebuilt"
+
+    mkdir -p "$prebuilt_dir"
+    log "Downloading prebuilt tree-sitter-cli v${TREE_SITTER_VERSION} (${TS_ARCH})..."
+    if curl -fsSL -o "$TMP_DIR/$ts_zip" "$ts_url" \
+        && unzip -oq "$TMP_DIR/$ts_zip" -d "$prebuilt_dir" \
+        && chmod +x "$prebuilt_dir/tree-sitter" \
+        && "$prebuilt_dir/tree-sitter" --version &>/dev/null; then
+        log "Installing prebuilt tree-sitter-cli into $BIN_DIR..."
+        mv "$prebuilt_dir/tree-sitter" "$BIN_DIR/tree-sitter"
+        return 0
+    fi
+
+    info "Prebuilt tree-sitter-cli unavailable or incompatible with system glibc; building with Cargo..."
+    local cargo_bin=""
+    if command -v cargo &>/dev/null; then
+        cargo_bin="$(command -v cargo)"
+    elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+        cargo_bin="$HOME/.cargo/bin/cargo"
+    else
+        log "Installing Rust toolchain via rustup to build tree-sitter-cli..."
+        curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path
+        cargo_bin="$HOME/.cargo/bin/cargo"
+    fi
+
+    "$cargo_bin" install --locked tree-sitter-cli --version "$TREE_SITTER_VERSION" --root "$HOME/.local" \
+        || info "Warning: Failed to build tree-sitter-cli; Neovim Treesitter parser installation may fail."
+}
+
 if [ "$INSTALL_NVIM" = true ]; then
     if ! command -v nvim &>/dev/null; then
         install_neovim
     else
         log "Neovim already installed."
+    fi
+
+    if ! command -v tree-sitter &>/dev/null; then
+        install_tree_sitter_cli
+    else
+        log "tree-sitter-cli already installed."
     fi
 else
     info "Skipping Neovim installation (--no-nvim)."
@@ -477,6 +519,46 @@ fi
 
 log "Setting up dotfiles..."
 
+sync_nvim_treesitter() {
+    if ! command -v nvim &>/dev/null; then
+        return 0
+    fi
+
+    local nvim_data="${XDG_DATA_HOME:-$HOME/.local/share}/nvim"
+    local ts_dir="$nvim_data/lazy/nvim-treesitter"
+    local site_parsers="$nvim_data/site/parser"
+    local migrated=false
+
+    # Migrate away from archived nvim-treesitter master branch (incompatible with Neovim 0.13+)
+    if [ -d "$ts_dir" ]; then
+        local ts_branch=""
+        ts_branch="$(git -C "$ts_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        if [ "$ts_branch" = "master" ] || [ -f "$ts_dir/lua/nvim-treesitter/configs.lua" ]; then
+            log "Migrating nvim-treesitter from legacy master branch to main..."
+            rm -f "$ts_dir/parser/"*.so
+            rm -rf "$ts_dir/parser-info"
+            nvim --headless "+Lazy! update nvim-treesitter" +qa \
+                || info "Warning: Failed to update nvim-treesitter (offline?)."
+            migrated=true
+        fi
+    else
+        log "Syncing Neovim plugins with Lazy..."
+        nvim --headless "+Lazy! sync" +qa \
+            || info "Warning: Failed to sync Neovim plugins (offline?)."
+    fi
+
+    if ! command -v tree-sitter &>/dev/null; then
+        info "Warning: tree-sitter CLI not found; skipping Treesitter parser build."
+        return 0
+    fi
+
+    if [ "$migrated" = true ] || [ ! -f "$site_parsers/bash.so" ]; then
+        log "Building core Neovim Treesitter parsers..."
+        nvim --headless -c 'lua require("nvim-treesitter").install({ "bash", "c", "diff", "html", "lua", "luadoc", "markdown", "markdown_inline", "query", "vim", "vimdoc" }):wait(300000)' -c 'qa!' \
+            || info "Warning: Failed to build Treesitter parsers."
+    fi
+}
+
 # Neovim Config
 if [ "$INSTALL_NVIM" = true ]; then
     if [ ! -d "$HOME/.config/nvim" ]; then
@@ -486,6 +568,7 @@ if [ "$INSTALL_NVIM" = true ]; then
     if [ -f "$DOTFILES_DIR/nvim/init.lua" ]; then
         link_config "$DOTFILES_DIR/nvim/init.lua" "$HOME/.config/nvim/init.lua"
     fi
+    sync_nvim_treesitter
 else
     info "Skipping Neovim configuration (--no-nvim)."
 fi
