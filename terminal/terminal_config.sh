@@ -459,25 +459,32 @@ sync_nvim_treesitter() {
     local site_parsers="$nvim_data/site/parser"
     local migrated=false
 
-    # Migrate away from archived nvim-treesitter master branch (incompatible with Neovim 0.13+)
+    # Migrate away from archived nvim-treesitter master branch (incompatible with Neovim 0.13+).
+    # Removing the old checkout avoids dirty-worktree / branch-switch failures in Lazy.
     if [ -d "$ts_dir" ]; then
         local ts_branch=""
         ts_branch="$(git -C "$ts_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
         if [ "$ts_branch" = "master" ] || [ -f "$ts_dir/lua/nvim-treesitter/configs.lua" ]; then
             log "Migrating nvim-treesitter from legacy master branch to main..."
-            rm -f "$ts_dir/parser/"*.so
-            rm -rf "$ts_dir/parser-info"
-            nvim --headless "+Lazy! update nvim-treesitter" +qa \
-                || info "Warning: Failed to update nvim-treesitter (offline?)."
+            rm -rf "$ts_dir"
             migrated=true
         fi
     fi
 
-    # Keep plugins in sync on fresh installs or --full upgrades (where Neovim itself may upgrade)
-    if [ "$RUN_FULL_UPGRADE" = true ] || [ ! -d "$ts_dir" ]; then
+    # Install/sync plugins (fresh install, legacy migration, or --full upgrade)
+    if [ "$RUN_FULL_UPGRADE" = true ] || { [ "$migrated" = false ] && [ ! -d "$ts_dir" ]; }; then
         log "Syncing Neovim plugins with Lazy..."
         nvim --headless "+Lazy! sync" +qa \
             || info "Warning: Failed to sync Neovim plugins (offline?)."
+    elif [ "$migrated" = true ]; then
+        log "Installing nvim-treesitter (main branch) with Lazy..."
+        nvim --headless "+Lazy! install nvim-treesitter" +qa \
+            || info "Warning: Failed to install nvim-treesitter (offline?)."
+    fi
+
+    if [ ! -f "$ts_dir/lua/nvim-treesitter/install.lua" ] || [ -f "$ts_dir/lua/nvim-treesitter/configs.lua" ]; then
+        info "Warning: nvim-treesitter is not on the main branch yet; skipping Treesitter parser build."
+        return 0
     fi
 
     if ! command -v tree-sitter &>/dev/null; then
@@ -485,14 +492,16 @@ sync_nvim_treesitter() {
         return 0
     fi
 
+    if [ "$migrated" = true ] || [ ! -f "$site_parsers/bash.so" ]; then
+        log "Building core Neovim Treesitter parsers..."
+        nvim --headless -c 'lua require("nvim-treesitter").install({ "bash", "c", "diff", "html", "lua", "luadoc", "markdown", "markdown_inline", "query", "vim", "vimdoc" }):wait(300000)' -c 'qa!' \
+            || info "Warning: Failed to build Treesitter parsers."
+    fi
+
     if [ "$RUN_FULL_UPGRADE" = true ]; then
         log "Updating Neovim Treesitter parsers..."
         nvim --headless -c 'lua require("nvim-treesitter").update():wait(300000)' -c 'qa!' \
             || info "Warning: Failed to update Treesitter parsers."
-    elif [ "$migrated" = true ] || [ ! -f "$site_parsers/bash.so" ]; then
-        log "Building core Neovim Treesitter parsers..."
-        nvim --headless -c 'lua require("nvim-treesitter").install({ "bash", "c", "diff", "html", "lua", "luadoc", "markdown", "markdown_inline", "query", "vim", "vimdoc" }):wait(300000)' -c 'qa!' \
-            || info "Warning: Failed to build Treesitter parsers."
     fi
 }
 

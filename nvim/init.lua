@@ -968,6 +968,9 @@ require('lazy').setup({
     build = ':TSUpdate',
     config = function()
       local ts = require 'nvim-treesitter'
+      if type(ts.get_installed) ~= 'function' then
+        return
+      end
       local ensure_installed = {
         'bash',
         'c',
