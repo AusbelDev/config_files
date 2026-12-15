@@ -855,6 +855,61 @@ plug "zsh-users/zsh-autosuggestions"
 plug "zsh-users/zsh-syntax-highlighting"
 plug "zsh-users/zsh-history-substring-search"
 
+# FZF & fzf-tab preview configuration
+export FZF_CTRL_T_OPTS="--preview 'if [ -d {} ]; then lsd -A --color=always --icon=always --group-directories-first -- {}; else bat --color=always --style=numbers --line-range=:200 -- {}; fi'"
+export FZF_ALT_C_OPTS="--preview 'lsd -A --color=always --icon=always --group-directories-first -- {}'"
+
+# Override fzf-tab-source's catch-all preview to use flat lsd for dirs and bat for files
+zstyle ':fzf-tab:complete:*' fzf-preview '# ftb-file-preview
+local p=$realpath
+[[ -e $p ]] || p=${realpath#-*=}
+if [[ -d $p ]]; then
+  lsd -A --color=always --icon=always --group-directories-first -- "$p"
+elif [[ -f $p ]]; then
+  bat --color=always --style=numbers --line-range=:200 -- "$p"
+fi'
+
+# Hide empty preview windows on command flags/options while keeping file/dir and fzf-tab-source tool previews
+ftb-fzf-smart() {
+  local nul=$'\0'
+  local hide_preview=0
+
+  if [[ $fzf_preview == '# ftb-file-preview'* ]]; then
+    # Catch-all preview: hide unless at least one candidate is a file or directory
+    (( ! ${_ftb_compcap[(I)*${nul}realdir${nul}*]} )) && hide_preview=1
+  elif [[ $_ftb_curcontext != *:options ]] && (( $#_ftb_compcap > 0 )); then
+    # Tool-specific fzf-tab-source preview: still hide when completing pure -flags
+    local entry all_flags=1
+    for entry in "${_ftb_compcap[@]}"; do
+      if [[ $entry != *${nul}word${nul}-* ]]; then
+        all_flags=0
+        break
+      fi
+    done
+    (( all_flags )) && hide_preview=1
+  fi
+
+  if (( hide_preview )); then
+    local -a args=()
+    local arg skip=0
+    for arg in "$@"; do
+      if (( skip )); then
+        skip=0
+        continue
+      fi
+      case "$arg" in
+        --preview=*|--preview-window=*) continue ;;
+        --preview|--preview-window) skip=1; continue ;;
+        *) args+=("$arg") ;;
+      esac
+    done
+    command fzf "${args[@]}"
+  else
+    command fzf "$@"
+  fi
+}
+zstyle ':fzf-tab:*' fzf-command ftb-fzf-smart
+
 # Aliases
 alias clr="clear"
 alias ls="lsd --group-directories-first -A"
