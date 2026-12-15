@@ -767,6 +767,29 @@ if [ -f "$DOTFILES_DIR/p10k/.p10k.zsh" ]; then
     link_config "$DOTFILES_DIR/p10k/.p10k.zsh" "$HOME/.p10k.zsh"
 fi
 
+# ~/.lessfilter for fzf-tab-source directory/file previews (used by bat, git, jq, scp, etc.)
+log "Configuring ~/.lessfilter for fzf-tab-source previews..."
+cat > "$HOME/.lessfilter" <<'LESSFILTER_EOF'
+#!/usr/bin/env sh
+p="${1:-}"
+if [ -d "$p" ]; then
+  if command -v lsd >/dev/null 2>&1; then
+    lsd -A --color=always --icon=always --group-directories-first -- "$p"
+  else
+    ls -la --color=always -- "$p"
+  fi
+elif [ -f "$p" ]; then
+  if command -v bat >/dev/null 2>&1; then
+    bat --color=always --style=numbers --line-range=:200 -- "$p"
+  else
+    head -n 200 -- "$p"
+  fi
+else
+  exit 1
+fi
+LESSFILTER_EOF
+chmod +x "$HOME/.lessfilter"
+
 # 5. Shell Configuration (Zsh + Zap)
 # -----------------------------------------------------------------------------
 
