@@ -677,7 +677,7 @@ detect_line_length() {
             return 0
         fi
     fi
-    printf '79'
+    printf '100'
 }
 
 TARGET_VERSION="${PEP8_TARGET_VERSION:-$(git config --get hooks.pep8.targetVersion 2>/dev/null || echo "py38")}"
