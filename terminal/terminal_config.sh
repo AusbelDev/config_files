@@ -240,7 +240,7 @@ done
 # Install modern CLI tools
 if command -v brew &>/dev/null; then
     log "Checking common tools with Homebrew..."
-    BREW_PKGS=(lsd bat zoxide ripgrep git-delta fzf fd zellij)
+    BREW_PKGS=(lsd bat zoxide ripgrep git-delta fzf fd zellij carapace)
     if [ "$INSTALL_NVIM" = true ]; then
         BREW_PKGS+=(neovim tree-sitter-cli)
     else
@@ -833,11 +833,17 @@ autoload -Uz colors && colors
 zle_highlight=('paste:none')
 bindkey '^H' backward-kill-word
 
-# Completion system (Homebrew site-functions on fpath before compinit; compinit before fzf-tab)
-if [[ -n "${HOMEBREW_PREFIX:-}" && -d "$HOMEBREW_PREFIX/share/zsh/site-functions" ]]; then
-  typeset -TUx FPATH fpath
-  fpath=("$HOMEBREW_PREFIX/share/zsh/site-functions" $fpath)
-fi
+# Completion system (zsh-completions + Homebrew site-functions on fpath before compinit; compinit before fzf-tab)
+for _zc_dir in \
+  "${ANTIDOTE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/antidote}/github.com/zsh-users/zsh-completions/src" \
+  "$HOME/Library/Caches/antidote/github.com/zsh-users/zsh-completions/src" \
+  "${HOMEBREW_PREFIX:+${HOMEBREW_PREFIX}/share/zsh/site-functions}"; do
+  if [[ -n "$_zc_dir" && -d "$_zc_dir" ]]; then
+    typeset -TUx FPATH fpath
+    fpath=("$_zc_dir" $fpath)
+  fi
+done
+unset _zc_dir
 autoload -Uz compinit
 zmodload zsh/complist
 zstyle ':completion:*' menu yes select
@@ -845,8 +851,9 @@ zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}' 'r:|=*' 'l:|=* r:|=
 _comp_options+=(globdots)
 () {
   local zcd="${ZDOTDIR:-$HOME}/.zcompdump"
+  local zplug="${ZDOTDIR:-$HOME}/.zsh_plugins.zsh"
   local -a stale=("$zcd"(N.mh+24))
-  if [[ ! -f "$zcd" ]] || (( $#stale )); then
+  if [[ ! -f "$zcd" ]] || (( $#stale )) || [[ -f "$zplug" && "$zplug" -nt "$zcd" ]]; then
     compinit
   else
     compinit -C
@@ -859,6 +866,23 @@ bindkey -M menuselect '/' history-incremental-search-backward
 if [[ -f "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh" ]]; then
   source "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh"
   antidote load
+fi
+
+# Carapace completions (fallback-only: registers only for commands without a native Zsh completion)
+if command -v carapace &>/dev/null; then
+  export CARAPACE_BRIDGES='zsh,fish,bash,inshellisense'
+  () {
+    local init_script="$(carapace _carapace zsh)"
+    local def_part="${init_script%compdef _carapace_completer *}"
+    local cmds_line="${init_script##*compdef _carapace_completer }"
+    eval "$def_part"
+    local -a fallback_cmds=()
+    local cmd
+    for cmd in ${=cmds_line}; do
+      (( $+_comps[$cmd] )) || fallback_cmds+=("$cmd")
+    done
+    (( $#fallback_cmds )) && compdef _carapace_completer "${fallback_cmds[@]}"
+  }
 fi
 
 # History substring search keybindings (Up/Down arrows)

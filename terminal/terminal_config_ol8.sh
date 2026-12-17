@@ -8,6 +8,7 @@ TREE_SITTER_VERSION="${TREE_SITTER_VERSION:-0.27.3}"
 BAT_VERSION="${BAT_VERSION:-0.24.0}"
 LSD_VERSION="${LSD_VERSION:-1.1.2}"
 DELTA_VERSION="${DELTA_VERSION:-0.22.0}"
+CARAPACE_VERSION="${CARAPACE_VERSION:-1.8.6}"
 NVM_VERSION="${NVM_VERSION:-0.40.1}"
 RUFF_VERSION="${RUFF_VERSION:-0.17.6}"
 JIRA_HOST="${JIRA_HOST:-jira.jeppesensystems.com}"
@@ -48,6 +49,7 @@ Environment variables:
   BAT_VERSION          (default: ${BAT_VERSION})
   LSD_VERSION          (default: ${LSD_VERSION})
   DELTA_VERSION        (default: ${DELTA_VERSION})
+  CARAPACE_VERSION     (default: ${CARAPACE_VERSION})
   NVM_VERSION          (default: ${NVM_VERSION})
   RUFF_VERSION         (default: ${RUFF_VERSION})
   JIRA_HOST            (default: ${JIRA_HOST})
@@ -105,12 +107,14 @@ case "$ARCH" in
         MUSL_ARCH="x86_64"
         NVIM_ARCH="x86_64"
         TS_ARCH="x64"
+        CARAPACE_ARCH="amd64"
         DELTA_TARGET="x86_64-unknown-linux-musl"
         ;;
     aarch64|arm64)
         MUSL_ARCH="aarch64"
         NVIM_ARCH="arm64"
         TS_ARCH="arm64"
+        CARAPACE_ARCH="arm64"
         DELTA_TARGET="aarch64-unknown-linux-gnu"
         ;;
     *)
@@ -315,6 +319,21 @@ if [ ! -d "$HOME/.fzf" ]; then
     "$HOME/.fzf/install" --all --no-bash --no-fish
 else
     log "FZF already installed."
+fi
+
+# --- Carapace (Multi-shell CLI completions) ---
+if ! command -v carapace &>/dev/null; then
+    log "Installing Carapace ${CARAPACE_VERSION} (${CARAPACE_ARCH})..."
+    CARAPACE_TAR="carapace-bin_${CARAPACE_VERSION}_linux_${CARAPACE_ARCH}.tar.gz"
+    CARAPACE_URL="https://github.com/carapace-sh/carapace-bin/releases/download/v${CARAPACE_VERSION}/${CARAPACE_TAR}"
+    CARAPACE_TMP="$TMP_DIR/carapace"
+    mkdir -p "$CARAPACE_TMP"
+    curl -fsSL -o "$CARAPACE_TMP/$CARAPACE_TAR" "$CARAPACE_URL"
+    tar xzf "$CARAPACE_TMP/$CARAPACE_TAR" -C "$CARAPACE_TMP"
+    chmod +x "$CARAPACE_TMP/carapace"
+    mv "$CARAPACE_TMP/carapace" "$BIN_DIR/"
+else
+    log "Carapace already installed."
 fi
 
 # --- lnav (Log Viewer) ---
@@ -928,7 +947,15 @@ export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
 
-# Completion system (compinit must run before fzf-tab)
+# Completion system (zsh-completions on fpath before compinit; compinit must run before fzf-tab)
+for _zc_dir in \
+  "${ANTIDOTE_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/antidote}/github.com/zsh-users/zsh-completions/src"; do
+  if [[ -n "$_zc_dir" && -d "$_zc_dir" ]]; then
+    typeset -TUx FPATH fpath
+    fpath=("$_zc_dir" $fpath)
+  fi
+done
+unset _zc_dir
 autoload -Uz compinit
 zmodload zsh/complist
 zstyle ':completion:*' menu yes select
@@ -936,8 +963,9 @@ zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}' 'r:|=*' 'l:|=* r:|=
 _comp_options+=(globdots)
 () {
   local zcd="${ZDOTDIR:-$HOME}/.zcompdump"
+  local zplug="${ZDOTDIR:-$HOME}/.zsh_plugins.zsh"
   local -a stale=("$zcd"(N.mh+24))
-  if [[ ! -f "$zcd" ]] || (( $#stale )); then
+  if [[ ! -f "$zcd" ]] || (( $#stale )) || [[ -f "$zplug" && "$zplug" -nt "$zcd" ]]; then
     compinit
   else
     compinit -C
@@ -950,6 +978,23 @@ bindkey -M menuselect '/' history-incremental-search-backward
 if [[ -f "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh" ]]; then
   source "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh"
   antidote load
+fi
+
+# Carapace completions (fallback-only: registers only for commands without a native Zsh completion)
+if command -v carapace &>/dev/null; then
+  export CARAPACE_BRIDGES='zsh,fish,bash,inshellisense'
+  () {
+    local init_script="$(carapace _carapace zsh)"
+    local def_part="${init_script%compdef _carapace_completer *}"
+    local cmds_line="${init_script##*compdef _carapace_completer }"
+    eval "$def_part"
+    local -a fallback_cmds=()
+    local cmd
+    for cmd in ${=cmds_line}; do
+      (( $+_comps[$cmd] )) || fallback_cmds+=("$cmd")
+    done
+    (( $#fallback_cmds )) && compdef _carapace_completer "${fallback_cmds[@]}"
+  }
 fi
 
 # History substring search keybindings (Up/Down arrows)

@@ -6,6 +6,7 @@
 # 4. syntax-highlighting loads after fzf-tab and before history-substring-search
 
 romkatv/zsh-defer
+zsh-users/zsh-completions path:src kind:fpath
 romkatv/powerlevel10k
 wintermi/zsh-lsd
 Aloxaf/fzf-tab
