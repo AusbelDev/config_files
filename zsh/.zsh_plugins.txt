@@ -1,0 +1,15 @@
+# Antidote plugin list (https://antidote.sh)
+# Load order:
+# 1. compinit runs in ~/.zshrc before `antidote load` (with Homebrew site-functions on fpath)
+# 2. fzf-tab must load after compinit and before widget-wrapping plugins
+# 3. fzf-tab-source loads synchronously so ~/.zshrc zstyle overrides take precedence
+# 4. syntax-highlighting loads after fzf-tab and before history-substring-search
+
+romkatv/zsh-defer
+romkatv/powerlevel10k
+wintermi/zsh-lsd
+Aloxaf/fzf-tab
+Freed-Wu/fzf-tab-source
+zsh-users/zsh-autosuggestions kind:defer
+zsh-users/zsh-syntax-highlighting kind:defer
+zsh-users/zsh-history-substring-search kind:defer

@@ -89,29 +89,48 @@ jobs:
 
       - name: Verify Zsh plugins
         run: |
-          ZAP_DIR="$HOME/.local/share/zap"
-          if [ ! -d "$ZAP_DIR" ]; then
-            echo "❌ Zap Zsh plugin manager not installed"
+          ANTIDOTE_DIR="$HOME/.antidote"
+          if [ ! -f "$ANTIDOTE_DIR/antidote.zsh" ]; then
+            echo "❌ Antidote Zsh plugin manager not installed"
+            exit 1
+          fi
+          if [ ! -L "$HOME/.zsh_plugins.txt" ]; then
+            echo "❌ ~/.zsh_plugins.txt not linked"
+            exit 1
+          fi
+          if [ ! -s "$HOME/.zsh_plugins.zsh" ]; then
+            echo "❌ ~/.zsh_plugins.zsh bundle not generated"
+            exit 1
+          fi
+          if [ ! -x "$HOME/.lessfilter" ]; then
+            echo "❌ ~/.lessfilter not installed or not executable"
+            exit 1
+          fi
+          if ! grep -q "antidote load" "$HOME/.zshrc"; then
+            echo "❌ antidote load not found in .zshrc"
+            exit 1
+          fi
+          if ! grep -q "p10k-instant-prompt-" "$HOME/.zshrc"; then
+            echo "❌ p10k instant prompt not found in .zshrc"
             exit 1
           fi
 
           REQUIRED_PLUGINS=(
+            "romkatv/zsh-defer"
             "romkatv/powerlevel10k"
-            "zap-zsh/supercharge"
             "wintermi/zsh-lsd"
-            "zsh-users/zsh-syntax-highlighting"
-            "zsh-users/zsh-history-substring-search"
             "Aloxaf/fzf-tab"
             "Freed-Wu/fzf-tab-source"
             "zsh-users/zsh-autosuggestions"
-            "wintermi/zsh-brew"
+            "zsh-users/zsh-syntax-highlighting"
+            "zsh-users/zsh-history-substring-search"
           )
           for plugin in "${REQUIRED_PLUGINS[@]}"; do
-            if ! grep -q "$plugin" "$HOME/.zshrc"; then
-              echo "❌ Plugin $plugin not found in .zshrc"
+            if ! grep -q "$plugin" "$HOME/.zsh_plugins.txt"; then
+              echo "❌ Plugin $plugin not found in .zsh_plugins.txt"
               exit 1
             else
-              echo "✅ Plugin $plugin found in .zshrc"
+              echo "✅ Plugin $plugin found in .zsh_plugins.txt"
             fi
           done
 

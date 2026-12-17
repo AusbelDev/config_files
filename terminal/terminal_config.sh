@@ -566,6 +566,11 @@ setup_dotfiles() {
         link_config "$DOTFILES_DIR/p10k/.p10k.zsh" "$HOME/.p10k.zsh"
     fi
 
+    # Zsh plugins list (Antidote)
+    if [ -f "$DOTFILES_DIR/zsh/.zsh_plugins.txt" ]; then
+        link_config "$DOTFILES_DIR/zsh/.zsh_plugins.txt" "$HOME/.zsh_plugins.txt"
+    fi
+
     # ~/.lessfilter for fzf-tab-source directory/file previews (used by bat, git, jq, scp, etc.)
     log "Configuring ~/.lessfilter for fzf-tab-source previews..."
     cat > "$HOME/.lessfilter" <<'LESSFILTER_EOF'
@@ -665,10 +670,24 @@ setup_script_command() {
 
 setup_script_command
 
-# Zap Zsh plugin manager
-if [ ! -d "$HOME/.local/share/zap" ]; then
-    log "Installing Zap..."
-    zsh <(curl -fsSL https://raw.githubusercontent.com/zap-zsh/zap/master/install.zsh) --branch release-v1 --keep
+# Antidote Zsh plugin manager
+ANTIDOTE_DIR="$HOME/.antidote"
+if [ ! -d "$ANTIDOTE_DIR" ]; then
+    log "Installing Antidote..."
+    git clone --depth=1 https://github.com/mattmc3/antidote.git "$ANTIDOTE_DIR"
+else
+    log "Antidote already installed."
+fi
+
+if [ -f "$ANTIDOTE_DIR/antidote.zsh" ] && [ -f "$HOME/.zsh_plugins.txt" ]; then
+    if [ "$RUN_FULL_UPGRADE" = true ] && [ "$IS_CI" = false ]; then
+        log "Updating Antidote and Zsh plugins..."
+        zsh -c 'source "$HOME/.antidote/antidote.zsh" && antidote update' \
+            || info "Warning: Failed to update Antidote plugins (offline?)."
+    fi
+    log "Bundling Zsh plugins with Antidote..."
+    zsh -c 'source "$HOME/.antidote/antidote.zsh" && antidote bundle < "$HOME/.zsh_plugins.txt" > "$HOME/.zsh_plugins.zsh"' \
+        || info "Warning: Failed to bundle Zsh plugins with Antidote."
 fi
 
 # Install Nerd Font (skip in CI or with --no-fonts)
@@ -739,45 +758,114 @@ update_zshrc_block() {
     cat "$out_file" > "$zshrc"
 }
 
-ZSH_BREW_PLUGIN_LINE=""
-if command -v brew &>/dev/null; then
-    ZSH_BREW_PLUGIN_LINE='plug "wintermi/zsh-brew"'
+# Ensure Powerlevel10k instant prompt is near the top of ~/.zshrc
+ensure_p10k_instant_prompt() {
+    local zshrc="$HOME/.zshrc"
+    [ -f "$zshrc" ] || touch "$zshrc"
+    if grep -q 'p10k-instant-prompt-' "$zshrc"; then
+        return 0
+    fi
+    local out_file="$TMP_DIR/zshrc_p10k_top"
+    {
+        cat <<'EOF'
+# Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
+# Initialization code that may require console input (password prompts, [y/n]
+# confirmations, etc.) must go above this block; everything else may go below.
+if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
+EOF
+        if [ -s "$zshrc" ]; then
+            echo ""
+            cat "$zshrc"
+        fi
+    } > "$out_file"
+    cat "$out_file" > "$zshrc"
+}
+
+ensure_p10k_instant_prompt
 
 log "Updating managed configuration block in ~/.zshrc..."
-{
-    if [ -n "$BREW_SHELLENV_LINE" ]; then
-        printf '%s\n' "$BREW_SHELLENV_LINE"
-    fi
-    cat <<'EOF'
+update_zshrc_block <<'EOF'
+# Homebrew environment (if not already initialized above)
+if [[ -z "${HOMEBREW_PREFIX:-}" ]]; then
+  if [[ -x "/home/linuxbrew/.linuxbrew/bin/brew" ]]; then
+    eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+  elif [[ -x "$HOME/.linuxbrew/bin/brew" ]]; then
+    eval "$($HOME/.linuxbrew/bin/brew shellenv)"
+  elif [[ -x "/opt/homebrew/bin/brew" ]]; then
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+  elif [[ -x "/usr/local/bin/brew" ]]; then
+    eval "$(/usr/local/bin/brew shellenv)"
+  fi
+fi
+
 export PATH="$HOME/.local/bin:$PATH"
 [ -d "$HOME/.cargo/bin" ] && export PATH="$HOME/.cargo/bin:$PATH"
 
 # History settings
-HISTFILE=~/.zsh_history
-HISTSIZE=10000
-SAVEHIST=10000
-setopt appendhistory
-setopt sharehistory
-setopt incappendhistory
+HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"
+HISTSIZE=50000
+SAVEHIST=50000
+setopt APPEND_HISTORY
+setopt SHARE_HISTORY
+setopt INC_APPEND_HISTORY
+setopt EXTENDED_HISTORY
+setopt BANG_HIST
+setopt HIST_EXPIRE_DUPS_FIRST
+setopt HIST_IGNORE_DUPS
+setopt HIST_IGNORE_ALL_DUPS
+setopt HIST_FIND_NO_DUPS
+setopt HIST_IGNORE_SPACE
+setopt HIST_SAVE_NO_DUPS
+setopt HIST_REDUCE_BLANKS
+setopt HIST_VERIFY
 
-# Zap Zsh plugin manager
-[ -f "$HOME/.local/share/zap/zap.zsh" ] && source "$HOME/.local/share/zap/zap.zsh"
+# Shell options & keybindings
+unsetopt BEEP
+setopt AUTO_CD
+setopt GLOB_DOTS
+setopt NOMATCH
+setopt MENU_COMPLETE
+setopt EXTENDED_GLOB
+setopt INTERACTIVE_COMMENTS
+autoload -Uz colors && colors
+zle_highlight=('paste:none')
+bindkey '^H' backward-kill-word
 
-# Zap plugins (fzf-tab must load after supercharge/compinit, syntax-highlighting must load after fzf-tab)
-plug "romkatv/powerlevel10k"
-plug "wintermi/zsh-lsd"
-EOF
-    if [ -n "$ZSH_BREW_PLUGIN_LINE" ]; then
-        printf '%s\n' "$ZSH_BREW_PLUGIN_LINE"
-    fi
-    cat <<'EOF'
-plug "zap-zsh/supercharge"
-plug "Aloxaf/fzf-tab"
-plug "Freed-Wu/fzf-tab-source"
-plug "zsh-users/zsh-autosuggestions"
-plug "zsh-users/zsh-syntax-highlighting"
-plug "zsh-users/zsh-history-substring-search"
+# Completion system (Homebrew site-functions on fpath before compinit; compinit before fzf-tab)
+if [[ -n "${HOMEBREW_PREFIX:-}" && -d "$HOMEBREW_PREFIX/share/zsh/site-functions" ]]; then
+  typeset -TUx FPATH fpath
+  fpath=("$HOMEBREW_PREFIX/share/zsh/site-functions" $fpath)
+fi
+autoload -Uz compinit
+zmodload zsh/complist
+zstyle ':completion:*' menu yes select
+zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}' 'r:|=*' 'l:|=* r:|=*'
+_comp_options+=(globdots)
+() {
+  local zcd="${ZDOTDIR:-$HOME}/.zcompdump"
+  local -a stale=("$zcd"(N.mh+24))
+  if [[ ! -f "$zcd" ]] || (( $#stale )); then
+    compinit
+  else
+    compinit -C
+  fi
+}
+bindkey -M menuselect '?' history-incremental-search-forward
+bindkey -M menuselect '/' history-incremental-search-backward
+
+# Antidote Zsh plugin manager (loads ~/.zsh_plugins.txt -> ~/.zsh_plugins.zsh)
+if [[ -f "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh" ]]; then
+  source "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh"
+  antidote load
+fi
+
+# History substring search keybindings (Up/Down arrows)
+bindkey '^[[A' history-substring-search-up
+bindkey '^[[B' history-substring-search-down
+[[ -n "${terminfo[kcuu1]:-}" ]] && bindkey "${terminfo[kcuu1]}" history-substring-search-up
+[[ -n "${terminfo[kcud1]:-}" ]] && bindkey "${terminfo[kcud1]}" history-substring-search-down
 
 # FZF & fzf-tab preview configuration
 export FZF_CTRL_T_OPTS="--preview 'if [ -d {} ]; then lsd -A --color=always --icon=always --group-directories-first -- {}; else bat --color=always --style=numbers --line-range=:200 -- {}; fi'"
@@ -862,7 +950,6 @@ alias glog="git log --oneline --graph"
 # Zoxide initialization (must run at the very end after completion setup)
 command -v zoxide &>/dev/null && eval "$(zoxide init zsh --cmd cd)"
 EOF
-} | update_zshrc_block
 
 log "Setup complete!"
 if [ "$IS_CI" = false ] && [ "$EXEC_ZSH" = true ] && [ -t 0 ] && [ -t 1 ]; then

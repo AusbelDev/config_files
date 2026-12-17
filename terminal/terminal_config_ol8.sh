@@ -767,6 +767,11 @@ if [ -f "$DOTFILES_DIR/p10k/.p10k.zsh" ]; then
     link_config "$DOTFILES_DIR/p10k/.p10k.zsh" "$HOME/.p10k.zsh"
 fi
 
+# Zsh plugins list (Antidote)
+if [ -f "$DOTFILES_DIR/zsh/.zsh_plugins.txt" ]; then
+    link_config "$DOTFILES_DIR/zsh/.zsh_plugins.txt" "$HOME/.zsh_plugins.txt"
+fi
+
 # ~/.lessfilter for fzf-tab-source directory/file previews (used by bat, git, jq, scp, etc.)
 log "Configuring ~/.lessfilter for fzf-tab-source previews..."
 cat > "$HOME/.lessfilter" <<'LESSFILTER_EOF'
@@ -790,7 +795,7 @@ fi
 LESSFILTER_EOF
 chmod +x "$HOME/.lessfilter"
 
-# 5. Shell Configuration (Zsh + Zap)
+# 5. Shell Configuration (Zsh + Antidote)
 # -----------------------------------------------------------------------------
 
 # Change Shell
@@ -803,10 +808,19 @@ if [ "$CURRENT_SHELL" != "zsh" ] && command -v zsh &>/dev/null; then
     $SUDO chsh -s "$(command -v zsh)" "$CURRENT_USER" || log "Warning: Failed to change shell. You may need to run 'chsh -s $(command -v zsh)' manually."
 fi
 
-# Zap Plugin Manager
-if [ ! -d "$HOME/.local/share/zap" ]; then
-    log "Installing Zap..."
-    zsh <(curl -fsSL https://raw.githubusercontent.com/zap-zsh/zap/master/install.zsh) --branch release-v1 --keep
+# Antidote Plugin Manager
+ANTIDOTE_DIR="$HOME/.antidote"
+if [ ! -d "$ANTIDOTE_DIR" ]; then
+    log "Installing Antidote..."
+    git clone --depth=1 https://github.com/mattmc3/antidote.git "$ANTIDOTE_DIR"
+else
+    log "Antidote already installed."
+fi
+
+if [ -f "$ANTIDOTE_DIR/antidote.zsh" ] && [ -f "$HOME/.zsh_plugins.txt" ]; then
+    log "Bundling Zsh plugins with Antidote..."
+    zsh -c 'source "$HOME/.antidote/antidote.zsh" && antidote bundle < "$HOME/.zsh_plugins.txt" > "$HOME/.zsh_plugins.zsh"' \
+        || info "Warning: Failed to bundle Zsh plugins with Antidote."
 fi
 
 # Manage a single ordered block in ~/.zshrc to avoid ordering drift across re-runs
@@ -846,6 +860,33 @@ update_zshrc_block() {
     cat "$out_file" > "$zshrc"
 }
 
+# Ensure Powerlevel10k instant prompt is near the top of ~/.zshrc
+ensure_p10k_instant_prompt() {
+    local zshrc="$HOME/.zshrc"
+    [ -f "$zshrc" ] || touch "$zshrc"
+    if grep -q 'p10k-instant-prompt-' "$zshrc"; then
+        return 0
+    fi
+    local out_file="$TMP_DIR/zshrc_p10k_top"
+    {
+        cat <<'EOF'
+# Enable Powerlevel10k instant prompt. Should stay close to the top of ~/.zshrc.
+# Initialization code that may require console input (password prompts, [y/n]
+# confirmations, etc.) must go above this block; everything else may go below.
+if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]; then
+  source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
+fi
+EOF
+        if [ -s "$zshrc" ]; then
+            echo ""
+            cat "$zshrc"
+        fi
+    } > "$out_file"
+    cat "$out_file" > "$zshrc"
+}
+
+ensure_p10k_instant_prompt
+
 log "Updating managed configuration block in ~/.zshrc..."
 update_zshrc_block <<'EOF'
 export PATH="$HOME/.local/bin:$PATH"
@@ -853,30 +894,69 @@ export LANG=en_US.UTF-8
 export LC_ALL=en_US.UTF-8
 
 # History settings
-HISTFILE=~/.zsh_history
-HISTSIZE=10000
-SAVEHIST=10000
-setopt appendhistory
-setopt sharehistory
-setopt incappendhistory
+HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"
+HISTSIZE=50000
+SAVEHIST=50000
+setopt APPEND_HISTORY
+setopt SHARE_HISTORY
+setopt INC_APPEND_HISTORY
+setopt EXTENDED_HISTORY
+setopt BANG_HIST
+setopt HIST_EXPIRE_DUPS_FIRST
+setopt HIST_IGNORE_DUPS
+setopt HIST_IGNORE_ALL_DUPS
+setopt HIST_FIND_NO_DUPS
+setopt HIST_IGNORE_SPACE
+setopt HIST_SAVE_NO_DUPS
+setopt HIST_REDUCE_BLANKS
+setopt HIST_VERIFY
+
+# Shell options & keybindings
+unsetopt BEEP
+setopt AUTO_CD
+setopt GLOB_DOTS
+setopt NOMATCH
+setopt MENU_COMPLETE
+setopt EXTENDED_GLOB
+setopt INTERACTIVE_COMMENTS
+autoload -Uz colors && colors
+zle_highlight=('paste:none')
+bindkey '^H' backward-kill-word
 
 # NVM
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
 [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
 
-# Zap Plugin Manager
-[ -f "$HOME/.local/share/zap/zap.zsh" ] && source "$HOME/.local/share/zap/zap.zsh"
+# Completion system (compinit must run before fzf-tab)
+autoload -Uz compinit
+zmodload zsh/complist
+zstyle ':completion:*' menu yes select
+zstyle ':completion:*' matcher-list '' 'm:{a-zA-Z}={A-Za-z}' 'r:|=*' 'l:|=* r:|=*'
+_comp_options+=(globdots)
+() {
+  local zcd="${ZDOTDIR:-$HOME}/.zcompdump"
+  local -a stale=("$zcd"(N.mh+24))
+  if [[ ! -f "$zcd" ]] || (( $#stale )); then
+    compinit
+  else
+    compinit -C
+  fi
+}
+bindkey -M menuselect '?' history-incremental-search-forward
+bindkey -M menuselect '/' history-incremental-search-backward
 
-# Plugins (supercharge runs compinit; fzf-tab must load after it; syntax-highlighting after fzf-tab)
-plug "romkatv/powerlevel10k"
-plug "wintermi/zsh-lsd"
-plug "zap-zsh/supercharge"
-plug "Aloxaf/fzf-tab"
-plug "Freed-Wu/fzf-tab-source"
-plug "zsh-users/zsh-autosuggestions"
-plug "zsh-users/zsh-syntax-highlighting"
-plug "zsh-users/zsh-history-substring-search"
+# Antidote Plugin Manager (loads ~/.zsh_plugins.txt -> ~/.zsh_plugins.zsh)
+if [[ -f "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh" ]]; then
+  source "${ZDOTDIR:-$HOME}/.antidote/antidote.zsh"
+  antidote load
+fi
+
+# History substring search keybindings (Up/Down arrows)
+bindkey '^[[A' history-substring-search-up
+bindkey '^[[B' history-substring-search-down
+[[ -n "${terminfo[kcuu1]:-}" ]] && bindkey "${terminfo[kcuu1]}" history-substring-search-up
+[[ -n "${terminfo[kcud1]:-}" ]] && bindkey "${terminfo[kcud1]}" history-substring-search-down
 
 # FZF & fzf-tab preview configuration
 export FZF_CTRL_T_OPTS="--preview 'if [ -d {} ]; then lsd -A --color=always --icon=always --group-directories-first -- {}; else bat --color=always --style=numbers --line-range=:200 -- {}; fi'"
